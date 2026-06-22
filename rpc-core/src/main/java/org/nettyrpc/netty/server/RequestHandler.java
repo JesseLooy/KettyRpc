@@ -7,6 +7,7 @@ import org.common.utils.RpcResponse;
 import org.nettyrpc.scan.server.RpcServerScannerRegistrar;
 
 import java.lang.reflect.Method;
+import java.sql.DriverManager;
 import java.util.Map;
 import java.util.Set;
 
@@ -26,13 +27,13 @@ public class RequestHandler extends SimpleChannelInboundHandler<RpcRequest> {
                         rpcRequest.getMethodName(),
                         rpcRequest.getParameterTypes()
                 );
-
+                // 动态执行这个方法，动态代理里面会发送请求返回对应的数据的
+                // 因为把Bean都给存到service 里面去了，所以直接从service里面取用即可
                 Object result = method.invoke(bean, rpcRequest.getArgs());
 
                 ctx.writeAndFlush(RpcResponse.success(rpcRequest.getRequestId(), result));
             }
         }
         ctx.writeAndFlush(RpcResponse.fail(rpcRequest.getRequestId(), "Method Not Found"));
-
     }
 }

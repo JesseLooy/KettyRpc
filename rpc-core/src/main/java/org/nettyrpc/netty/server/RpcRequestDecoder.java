@@ -12,6 +12,7 @@ public class RpcRequestDecoder extends ByteToMessageDecoder {
 
     @Override
     protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
+        System.out.println("对方的Ip是" + ctx.channel().remoteAddress());
         // 长度字段都还没到，先不读
         if (in.readableBytes() < 4) {
             return;

@@ -36,7 +36,6 @@ import java.util.Set;
  * 把他们所有的加了 KettyRpcRef 注解的接口都加进去，都通过代理注册，并且
  * 本身这个类也要加入到Ioc容器里面
  */
-@EnableKettyRpcCli
 public class RpcClientScannerRegistrar implements ImportBeanDefinitionRegistrar, ResourceLoaderAware {
 
     private ResourceLoader resourceLoader;

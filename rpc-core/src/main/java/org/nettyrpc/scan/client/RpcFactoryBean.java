@@ -27,7 +27,7 @@ public class RpcFactoryBean implements FactoryBean{
                 new InvocationHandler() {
                     @Override
                     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-                        // TODO: 请求Netty 拿到返回结果
+
                         // System.out.println("Netty 发送请求代理，并且等待结果的返回");
 
 

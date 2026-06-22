@@ -10,8 +10,6 @@ import java.lang.annotation.*;
 @Documented
 @Import(RpcClientScannerRegistrar.class)
 public @interface EnableKettyRpcCli {
-    @AliasFor("value")
-    String[] basePackages() default {};
 
     @AliasFor("basePackages")
     String[] value() default {};;

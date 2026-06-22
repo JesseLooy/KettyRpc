@@ -9,6 +9,5 @@ import java.util.Scanner;
 public class ServerConfig {
     public static void main(String[] args) {
         new AnnotationConfigApplicationContext(ServerConfig.class);
-        new Scanner(System.in).nextLine();
     }
 }
