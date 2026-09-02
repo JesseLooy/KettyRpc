@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>专业 RPC 框架设计与优化路线</title>
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --paper: #ffffff;
+      --ink: #1f2937;
+      --muted: #5b6472;
+      --line: #d9e0ea;
+      --accent: #0f766e;
+      --accent-soft: #e9fbf7;
+      --blue: #1f6feb;
+      --code: #f1f5f9;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: "Microsoft YaHei", "PingFang SC", Arial, sans-serif;
+      line-height: 1.72;
+    }
+    main {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 40px 22px 56px;
+    }
+    header {
+      background: linear-gradient(135deg, #ffffff, #effbf8);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 30px;
+      margin-bottom: 22px;
+    }
+    h1, h2, h3 { margin: 0; line-height: 1.28; }
+    h1 { font-size: 30px; }
+    h2 {
+      margin-top: 30px;
+      padding-bottom: 8px;
+      border-bottom: 2px solid var(--line);
+      font-size: 22px;
+    }
+    h3 { margin-top: 22px; font-size: 18px; }
+    p { margin: 10px 0; }
+    a { color: var(--blue); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 16px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .pill {
+      border: 1px solid var(--line);
+      background: #fff;
+      border-radius: 999px;
+      padding: 4px 10px;
+    }
+    .paper {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 26px;
+      margin-top: 18px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 14px;
+      background: #fff;
+      table-layout: fixed;
+    }
+    th, td {
+      border: 1px solid var(--line);
+      padding: 11px 12px;
+      vertical-align: top;
+      word-break: break-word;
+    }
+    th {
+      background: var(--accent-soft);
+      text-align: left;
+      font-weight: 700;
+    }
+    code, pre {
+      background: var(--code);
+      border: 1px solid #e2e8f0;
+      border-radius: 4px;
+      font-family: Consolas, "Cascadia Mono", monospace;
+    }
+    code { padding: 1px 5px; font-size: 0.95em; }
+    pre {
+      overflow: auto;
+      padding: 14px;
+      line-height: 1.55;
+    }
+    .layers {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 16px;
+    }
+    .layer {
+      border: 1px solid var(--line);
+      border-top: 4px solid var(--accent);
+      border-radius: 8px;
+      background: #fff;
+      padding: 14px;
+      min-height: 126px;
+    }
+    .roadmap {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+      margin-top: 14px;
+    }
+    .box {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 16px;
+      background: #fff;
+    }
+    ul { padding-left: 22px; }
+    @media (max-width: 920px) {
+      .layers, .roadmap { grid-template-columns: 1fr; }
+      header, .paper { padding: 20px; }
+      h1 { font-size: 24px; }
+    }
+    @media print {
+      body { background: #fff; }
+      main { max-width: none; padding: 0; }
+      header, .paper { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>专业 RPC 框架设计与优化路线</h1>
+    <p>本文档说明一个更专业的 RPC 框架通常如何设计，以及当前 NettyRPC 项目可以沿着哪些方向继续优化。可以把它作为后续迭代路线，也可以作为项目答辩时的拓展说明。</p>
+    <div class="meta">
+      <span class="pill">项目：NettyRpc</span>
+      <span class="pill">生成日期：2026-06-23</span>
+      <span class="pill">相关文档：<a href="01-project-technologies.html">可行技术整理</a></span>
+      <span class="pill">相关文档：<a href="02-project-issues-and-improvements.html">问题与改进</a></span>
+    </div>
+  </header>
+
+  <section class="paper">
+    <h2>一、专业 RPC 框架的核心分层</h2>
+    <p>成熟 RPC 框架不会只有“发请求”和“收响应”两层，而是围绕开发体验、通信协议、服务治理、容错和可观测性建立完整体系。可以理解为下面这些层共同工作。</p>
+    <div class="layers">
+      <div class="layer"><strong>API 接入层</strong><br>注解、配置、接口代理、服务暴露、自动装配，让使用者少写样板代码。</div>
+      <div class="layer"><strong>代理与调用层</strong><br>把本地方法调用转换为远程请求，支持同步、异步、泛化调用和上下文传递。</div>
+      <div class="layer"><strong>协议与编解码层</strong><br>定义请求头、请求体、序列化、压缩、心跳、请求响应和异常模型。</div>
+      <div class="layer"><strong>网络传输层</strong><br>管理连接、连接池、重连、I/O 线程、业务线程、流量控制和背压。</div>
+      <div class="layer"><strong>注册发现层</strong><br>服务注册、订阅、下线、心跳、实例列表缓存和变更推送。</div>
+      <div class="layer"><strong>集群路由层</strong><br>负载均衡、标签路由、灰度发布、同机房优先、服务分组和版本选择。</div>
+      <div class="layer"><strong>容错治理层</strong><br>超时、重试、熔断、限流、降级、隔离和异常分类。</div>
+      <div class="layer"><strong>可观测与安全层</strong><br>日志、指标、链路追踪、鉴权、TLS、序列化白名单和访问控制。</div>
+    </div>
+  </section>
+
+  <section class="paper">
+    <h2>二、专业框架的基本调用流程</h2>
+    <table>
+      <thead>
+      <tr>
+        <th style="width: 20%">阶段</th>
+        <th style="width: 38%">专业写法</th>
+        <th style="width: 42%">对当前项目的启发</th>
+      </tr>
+      </thead>
+      <tbody>
+      <tr>
+        <td>服务启动</td>
+        <td>服务提供者启动后，将接口名、分组、版本、地址、端口、权重、协议等元数据注册到注册中心，并定期心跳续约。</td>
+        <td>当前可以把本地 <code>serviceMap</code> 抽象成 <code>ServiceRegistry</code> 接口，先实现内存版，再对接外部注册中心。</td>
+      </tr>
+      <tr>
+        <td>服务订阅</td>
+        <td>消费者根据接口、分组、版本订阅可用服务列表，本地缓存实例，监听变更事件。</td>
+        <td>客户端不应固定连 <code>127.0.0.1:8090</code>，应从注册中心拿到 provider 列表。</td>
+      </tr>
+      <tr>
+        <td>代理调用</td>
+        <td>代理对象拦截方法调用，构造统一请求对象，写入 requestId、服务 key、方法描述、参数、超时和调用上下文。</td>
+        <td>当前 <code>RpcFactoryBean</code> 的方向正确，但服务 key 和等待模型需要规范。</td>
+      </tr>
+      <tr>
+        <td>路由与负载均衡</td>
+        <td>根据标签、权重、健康状态、历史耗时、同区域策略选择一个实例。</td>
+        <td>可以先实现随机、轮询、一致性哈希三种策略。</td>
+      </tr>
+      <tr>
+        <td>网络发送</td>
+        <td>通过连接池复用长连接，写入二进制协议帧，pending 表记录 requestId 与 Future 的关系。</td>
+        <td>把当前 <code>responseMap</code> 改成 pending Future 表，并支持超时清理。</td>
+      </tr>
+      <tr>
+        <td>服务执行</td>
+        <td>服务端解码后先做协议校验、限流、鉴权，再把业务调用派发到业务线程池。</td>
+        <td>当前直接在 Handler 里反射执行，后续应加入业务线程池和调用拦截器。</td>
+      </tr>
+      <tr>
+        <td>响应返回</td>
+        <td>响应包含状态码、错误信息、返回值和 requestId；客户端按 requestId 完成 Future。</td>
+        <td>当前 <code>RpcResponse</code> 已有雏形，可补充错误码和异常类型。</td>
+      </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="paper">
+    <h2>三、推荐协议格式</h2>
+    <p>当前项目只写了 body 长度和 body。专业框架一般会有更完整的协议头，便于扩展、兼容和快速判断非法请求。</p>
+    <pre><code>+------------+---------+-------------+-----------+--------------+-------------+---------------+
+| magic(2B)  | ver(1B) | msgType(1B) | codec(1B) | compress(1B) | requestId   | bodyLength    |
++------------+---------+-------------+-----------+--------------+-------------+---------------+
+| body bytes: serialized RpcRequest or RpcResponse                                            |
++---------------------------------------------------------------------------------------------+</code></pre>
+    <table>
+      <thead>
+      <tr>
+        <th>字段</th>
+        <th>作用</th>
+      </tr>
+      </thead>
+      <tbody>
+      <tr>
+        <td><code>magic</code></td>
+        <td>快速判断是否为本框架协议，避免错误数据继续解析。</td>
+      </tr>
+      <tr>
+        <td><code>version</code></td>
+        <td>支持协议升级和向后兼容。</td>
+      </tr>
+      <tr>
+        <td><code>msgType</code></td>
+        <td>区分请求、响应、心跳、握手等消息。</td>
+      </tr>
+      <tr>
+        <td><code>codec</code></td>
+        <td>标识 Kryo、JSON、Hessian、Protobuf 等序列化方式。</td>
+      </tr>
+      <tr>
+        <td><code>compress</code></td>
+        <td>标识是否使用 Gzip、Snappy、LZ4 等压缩方式。</td>
+      </tr>
+      <tr>
+        <td><code>requestId</code></td>
+        <td>让客户端可以同时发送多个请求，并正确匹配每个响应。</td>
+      </tr>
+      <tr>
+        <td><code>bodyLength</code></td>
+        <td>解决 TCP 粘包、半包问题。</td>
+      </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="paper">
+    <h2>四、关键优化方向</h2>
+    <table>
+      <thead>
+      <tr>
+        <th style="width: 18%">优化方向</th>
+        <th style="width: 40%">专业做法</th>
+        <th style="width: 42%">当前项目可落地方案</th>
+      </tr>
+      </thead>
+      <tbody>
+      <tr>
+        <td>异步请求管理</td>
+        <td>每个请求生成 requestId，并放入 <code>pendingRequests</code>，响应回来后完成对应 Future。</td>
+        <td>用 <code>CompletableFuture&lt;RpcResponse&gt;</code> 替代 <code>wait/notify</code>，支持超时、取消和异常完成。</td>
+      </tr>
+      <tr>
+        <td>连接池</td>
+        <td>每个服务实例维护一个或多个长连接，空闲检测，失败重连，连接不可用时摘除。</td>
+        <td>实现 <code>ChannelManager</code>，按服务地址缓存 Channel，连接失败时重试或切换实例。</td>
+      </tr>
+      <tr>
+        <td>服务发现</td>
+        <td>Provider 注册，Consumer 订阅，注册中心推送实例变化。</td>
+        <td>定义 <code>RegistryService</code> 接口，先做内存版，接口稳定后接 Nacos、ZooKeeper 或 Etcd。</td>
+      </tr>
+      <tr>
+        <td>负载均衡</td>
+        <td>从多个 provider 中选择一个实例，常见策略有随机、轮询、权重、最少活跃数、一致性哈希。</td>
+        <td>先实现 <code>LoadBalancer</code> 接口，并支持随机和轮询。</td>
+      </tr>
+      <tr>
+        <td>调用容错</td>
+        <td>每次调用有明确超时；网络异常可以重试；连续失败后熔断；高并发时限流。</td>
+        <td>给 <code>@KettyRpcRef</code> 增加 timeout、retries、failStrategy 等属性。</td>
+      </tr>
+      <tr>
+        <td>业务线程隔离</td>
+        <td>Netty I/O 线程只负责读写和轻量编解码，耗时业务放到业务线程池。</td>
+        <td>服务端 Handler 收到请求后提交给业务 Executor，执行完成后再写回响应。</td>
+      </tr>
+      <tr>
+        <td>反射性能</td>
+        <td>服务启动时完成方法解析并缓存，调用时不再重复查找。</td>
+        <td>注册阶段生成 <code>ProviderInvoker</code>，内部保存 Bean、Method 或 MethodHandle。</td>
+      </tr>
+      <tr>
+        <td>序列化治理</td>
+        <td>不同序列化插件化，生产环境限制反序列化类型，保持兼容性。</td>
+        <td>抽象 <code>Serializer</code> 接口，支持 Kryo 和 JSON；Kryo 开启注册或白名单。</td>
+      </tr>
+      <tr>
+        <td>可观测性</td>
+        <td>记录请求耗时、成功率、异常数、活跃连接数、慢调用和服务实例状态。</td>
+        <td>引入日志框架，围绕 requestId 输出调用日志；后续接 Micrometer 指标。</td>
+      </tr>
+      <tr>
+        <td>安全</td>
+        <td>鉴权、TLS、服务访问控制、序列化白名单、防止非法包和过大包。</td>
+        <td>协议层限制最大 bodyLength，注册中心和调用端增加 token 或签名校验。</td>
+      </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="paper">
+    <h2>五、建议的工程结构</h2>
+    <pre><code>rpc-core
+  protocol
+    RpcMessage / RpcHeader / MessageType
+  codec
+    RpcEncoder / RpcDecoder / Serializer
+  transport
+    NettyClient / NettyServer / ChannelManager
+  registry
+    RegistryService / ServiceInstance / ServiceRegistry
+  cluster
+    LoadBalancer / Router / FaultTolerance
+  proxy
+    RpcClientProxy / RpcFactoryBean
+  provider
+    ServiceExporter / ProviderInvoker
+  config
+    RpcProperties / RpcAutoConfiguration</code></pre>
+    <p>这样拆分后，每一层职责更清楚。比如协议层只关心消息格式，注册中心只关心服务实例，代理层只关心把方法调用变成请求，网络层只负责连接和读写。</p>
+  </section>
+
+  <section class="paper">
+    <h2>六、从当前项目到专业框架的路线</h2>
+    <div class="roadmap">
+      <div class="box">
+        <h3>阶段一：稳定原型</h3>
+        <ul>
+          <li>修复重复响应、服务 key、注解别名、超时等待。</li>
+          <li>补充单元测试和本机集成测试。</li>
+          <li>所有硬编码端口和地址改为配置。</li>
+        </ul>
+      </div>
+      <div class="box">
+        <h3>阶段二：框架化</h3>
+        <ul>
+          <li>抽象协议、序列化、注册中心、负载均衡接口。</li>
+          <li>实现连接管理、Future 请求表、心跳和重连。</li>
+          <li>服务端加入业务线程池和方法缓存。</li>
+        </ul>
+      </div>
+      <div class="box">
+        <h3>阶段三：服务治理</h3>
+        <ul>
+          <li>接入真实注册中心。</li>
+          <li>增加路由、灰度、限流、熔断、重试。</li>
+          <li>增加指标、日志、链路追踪和压测报告。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="paper">
+    <h2>七、可以作为项目亮点的终态描述</h2>
+    <p>最终可以把项目描述为：一个基于 Netty 的轻量级 Java RPC 框架，支持注解式服务暴露与引用、二进制私有协议、可插拔序列化、服务注册发现、长连接复用、负载均衡、超时重试和基础服务治理。当前版本已经完成了核心链路原型，后续优化重点是工程化、治理化和可观测化。</p>
+  </section>
+</main>
+</body>
+</html>

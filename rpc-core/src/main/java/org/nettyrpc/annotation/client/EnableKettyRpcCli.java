@@ -1,5 +1,6 @@
 package org.nettyrpc.annotation.client;
 import org.nettyrpc.scan.client.RpcClientScannerRegistrar;
+import org.nettyrpc.scan.client.utensil.NacosServiceAddress;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.annotation.AliasFor;
 
@@ -12,5 +13,10 @@ import java.lang.annotation.*;
 public @interface EnableKettyRpcCli {
 
     @AliasFor("basePackages")
-    String[] value() default {};;
+    String[] value() default {};
+
+    @AliasFor("value")
+    String[] basePackages() default {};
+
+
 }

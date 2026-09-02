@@ -3,7 +3,7 @@ package org.ktp.client;
 import org.nettyrpc.annotation.client.EnableKettyRpcCli;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 
-@EnableKettyRpcCli()
+@EnableKettyRpcCli("org.ktp.client")
 public class CliConfig {
     public static void main(String[] args) {
         AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext(CliConfig.class);

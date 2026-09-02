@@ -41,6 +41,13 @@
                 <artifactId>spring-context</artifactId>
                 <version>7.0.5</version>
             </dependency>
+
+            <!-- Source: https://mvnrepository.com/artifact/com.alibaba.nacos/nacos-client -->
+            <dependency>
+                <groupId>com.alibaba.nacos</groupId>
+                <artifactId>nacos-client</artifactId>
+                <version>3.2.3</version>
+            </dependency>
         </dependencies>
     </dependencyManagement>
 </project>

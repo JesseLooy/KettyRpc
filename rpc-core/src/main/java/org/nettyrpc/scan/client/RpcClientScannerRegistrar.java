@@ -9,10 +9,12 @@ import org.nettyrpc.annotation.client.EnableKettyRpcCli;
 import org.nettyrpc.annotation.client.KettyRpcClass;
 import org.nettyrpc.annotation.client.KettyRpcRef;
 import org.common.utils.RpcRequest;
+import org.nettyrpc.netty.client.KettyRpcBeanPostProcessor;
 import org.nettyrpc.netty.client.RpcRequestEncoder;
 import org.nettyrpc.netty.client.RpcResponseDecoder;
 import org.nettyrpc.netty.client.RpcSendRequest;
-import org.nettyrpc.scan.client.utensil.StartNerryClient;
+import org.nettyrpc.scan.client.utensil.NacosServiceAddress;
+import org.springframework.beans.factory.annotation.AnnotatedBeanDefinition;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.support.BeanDefinitionBuilder;
 import org.springframework.beans.factory.support.BeanDefinitionRegistry;
@@ -26,9 +28,11 @@ import org.springframework.core.type.AnnotationMetadata;
 import org.springframework.core.type.filter.AnnotationTypeFilter;
 
 import java.lang.reflect.Field;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 客户端需要注册两次BeanDefinition 是因为要代替@ComponentScan的作用
@@ -39,7 +43,7 @@ import java.util.Set;
 public class RpcClientScannerRegistrar implements ImportBeanDefinitionRegistrar, ResourceLoaderAware {
 
     private ResourceLoader resourceLoader;
-    public static Channel channel;
+    public static ConcurrentHashMap<String, Channel> channels = new ConcurrentHashMap<>();
 
     // 用于生成最原始的BeanName
     private static final AnnotationBeanNameGenerator GENERATOR =
@@ -49,19 +53,23 @@ public class RpcClientScannerRegistrar implements ImportBeanDefinitionRegistrar,
                                         BeanDefinitionRegistry registry) {
 
 
-        // 率先注册了 单例都完成之后的回调
+//        // 率先注册了 单例都完成之后的回调 no time  no time
+//        BeanDefinitionBuilder builder =
+//                BeanDefinitionBuilder.genericBeanDefinition(StartNerryClient.class); NTNT
+//
+//        registry.registerBeanDefinition("rpcClientInit", builder.getBeanDefinition());
+
         BeanDefinitionBuilder builder =
-                BeanDefinitionBuilder.genericBeanDefinition(StartNerryClient.class);
+                BeanDefinitionBuilder.genericBeanDefinition(KettyRpcBeanPostProcessor.class);
 
-        registry.registerBeanDefinition("rpcClientInit", builder.getBeanDefinition());
-
-
+        registry.registerBeanDefinition("kettyRpcBeanPostProcessor", builder.getBeanDefinition());
         Map<String, Object> attributes =
                 importingClassMetadata.getAnnotationAttributes(EnableKettyRpcCli.class.getName());
 
         String[] basePackages = null;
         if (attributes != null) {
             basePackages = (String[]) attributes.get("basePackages");
+
         }
 
         if (basePackages == null || basePackages.length == 0) {
@@ -88,9 +96,21 @@ public class RpcClientScannerRegistrar implements ImportBeanDefinitionRegistrar,
             Set<BeanDefinition> beanDefinitions = scanner.findCandidateComponents(basePackage);
 
             for (BeanDefinition beanDefinition : beanDefinitions) {
+                if (beanDefinition instanceof AnnotatedBeanDefinition abd) {
+
+                    AnnotationMetadata metadata = abd.getMetadata();
+
+                    if(metadata.getAnnotationAttributes(
+                            KettyRpcClass.class.getName()
+                    ) != null){
+                        attributes = metadata.getAnnotationAttributes(KettyRpcClass.class.getName());
+                    }
+                }
                 String className = beanDefinition.getBeanClassName();
                 registry.registerBeanDefinition(GENERATOR.generateBeanName(beanDefinition, registry), beanDefinition);
-                String group = null, version = null;
+
+                String group = (String) attributes.get("group"), version = (String) attributes.get("version");
+                int timeout = (int) attributes.get("timeout");
                 Class<?> clazz = null;
                 try {
                     clazz = Class.forName(className);
@@ -104,19 +124,27 @@ public class RpcClientScannerRegistrar implements ImportBeanDefinitionRegistrar,
                     if(field.isAnnotationPresent(KettyRpcRef.class)){
                         KettyRpcRef annotation = field.getAnnotation(KettyRpcRef.class);
                         // 获取group和version
-                        group = annotation.group();
-                        version = annotation.version();
+                        if(!annotation.group().isBlank()) group = annotation.group();
+                        if(!annotation.version().isBlank())  version = annotation.version();
+                        if(annotation.timeout() != 0) timeout = annotation.timeout();
+                        if(timeout == 0) timeout = 3000;
                         // 必须是接口类型的，并且没有被添加进入过的 直接通过代理 注册到Spring 容器里面
                         String fTypeName = field.getType().getName();
-                        if (field.getType().isInterface() && interfaceName.add(fTypeName)) {
+                        String beanName = group + '-' + version + '-' + fTypeName;
+                        if (field.getType().isInterface() && interfaceName.add(beanName)) {
                             RpcRequest rpcRequest = new RpcRequest("","",null,null,group,version);
                             beanDefinition = new GenericBeanDefinition();
 
+                            beanDefinition.getConstructorArgumentValues().addGenericArgumentValue(new NacosServiceAddress());
                             beanDefinition.getConstructorArgumentValues().addGenericArgumentValue(field.getType());
                             beanDefinition.getConstructorArgumentValues().addGenericArgumentValue(rpcRequest);
+                            beanDefinition.getConstructorArgumentValues().addGenericArgumentValue(timeout);
 
                             beanDefinition.setBeanClassName(RpcFactoryBean.class.getName());
-                            registry.registerBeanDefinition(fTypeName, beanDefinition);
+
+                            beanDefinition.setAttribute("beanVGName", beanName);
+
+                            registry.registerBeanDefinition(beanName, beanDefinition);
                         }
                     }
                 }
@@ -129,8 +157,8 @@ public class RpcClientScannerRegistrar implements ImportBeanDefinitionRegistrar,
         this.resourceLoader = resourceLoader;
     }
 
-    public synchronized static void startClient(){
-        if(channel != null) return;
+    public synchronized static Channel startClient(String ip){
+        if(channels.containsKey(ip)) return channels.get(ip);
         EventLoopGroup group = new MultiThreadIoEventLoopGroup(NioIoHandler.newFactory());
         Bootstrap bootstrap = new Bootstrap();
         try{
@@ -148,11 +176,14 @@ public class RpcClientScannerRegistrar implements ImportBeanDefinitionRegistrar,
                     });
             // TODO: 这里端口和 服务器地址要从注册中心获取
             // System.out.println("TODO: 这里端口和 服务器地址要从注册中心获取");
-            ChannelFuture future = bootstrap.connect("127.0.0.1", 8090).sync();
-            channel = future.channel();
+            String[] parts = ip.split(":");
+            ChannelFuture future = bootstrap.connect(parts[0], Integer.parseInt(parts[1])).sync();
+            channels.put(ip, future.channel());
+
         }catch (Exception e){
             throw new RuntimeException("NettyRpc Server is not running. Please start server firstly -> ");
         }
+        return channels.get(ip);
     }
 
 }

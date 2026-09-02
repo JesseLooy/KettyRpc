@@ -7,7 +7,6 @@ import org.common.utils.RpcResponse;
 import org.nettyrpc.scan.server.RpcServerScannerRegistrar;
 
 import java.lang.reflect.Method;
-import java.sql.DriverManager;
 import java.util.Map;
 import java.util.Set;
 
@@ -20,7 +19,8 @@ public class RequestHandler extends SimpleChannelInboundHandler<RpcRequest> {
         Map<String, Map<String, Set<String>>> serviceMap = RpcServerScannerRegistrar.serviceMap;
         Map<String, Object> service = RpcServerScannerRegistrar.service;
         if (serviceMap.get(rpcRequest.getGroup()).get(rpcRequest.getVersion()).contains(reqUrl)) {
-            Object bean = service.get(reqUrl);
+
+            Object bean = service.get(rpcRequest.getGroup() + '-' + rpcRequest.getVersion() + '-' + reqUrl);
             if(bean != null) {
                 Class<?> clazz = bean.getClass();
                 Method method = clazz.getMethod(
