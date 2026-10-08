@@ -13,7 +13,10 @@ import org.nettyrpc.netty.server.RequestHandler;
 import org.nettyrpc.netty.server.RpcRequestDecoder;
 import org.nettyrpc.netty.server.RpcResponseEncoder;
 import org.nettyrpc.netty.tools.IpTools;
+import org.nettyrpc.scan.client.utensil.NettyAdapterFactory;
 import org.nettyrpc.scan.server.utensil.RegistryService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.support.BeanDefinitionBuilder;
 import org.springframework.beans.factory.support.BeanDefinitionRegistry;
@@ -36,6 +39,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 
 /**
@@ -51,11 +55,12 @@ import java.util.concurrent.ConcurrentHashMap;
 public class RpcServerScannerRegistrar implements ImportBeanDefinitionRegistrar, ResourceLoaderAware,
                                                   ApplicationContextAware, EnvironmentAware{
 
+    private static final Logger log = LoggerFactory.getLogger(RpcServerScannerRegistrar.class);
     private ResourceLoader resourceLoader;
     private ApplicationContext context;
     // serviceMap 是通过group -> version -> 具体类全限定类名+方法名。来唯一确定一个方法，并且加入到serviceMap中
     // sevice就是 把每一个对应的确定的方法，在所有实例都完成创建之后的回调里面 放入对应执行的Object
-    public static final Map<String, Map<String, Set<String>>> serviceMap = new ConcurrentHashMap<>();
+    public static final Set<String> serviceMap = new HashSet<>();
     public static final Map<String, Object> service = new ConcurrentHashMap<>();
     private static final AnnotationBeanNameGenerator GENERATOR =
             new AnnotationBeanNameGenerator();
@@ -106,10 +111,11 @@ public class RpcServerScannerRegistrar implements ImportBeanDefinitionRegistrar,
 
         NamingService namingService = null;
         try {
-            System.out.println(nacosAddr);
+            log.info("nacos注册地址:{}", nacosAddr);
             namingService = NamingFactory.createNamingService(nacosAddr);
 
         } catch (NacosException e) {
+            log.error("nacos 注册失败:{}", e.getMessage());
             throw new RuntimeException(e);
         }
 
@@ -139,34 +145,15 @@ public class RpcServerScannerRegistrar implements ImportBeanDefinitionRegistrar,
                 // 扫描所有的接口，注册接口里面的方法
                 for (Class<?> anInterface : interfaces) {
                     Method[] methods = anInterface.getDeclaredMethods();
-                    for (Method method : methods) {
-                        name = anInterface.getName();
-                        Class<?>[] parameterTypes = method.getParameterTypes();
-                        name = name + "#" + method.getName() + "(";
-                        for (int i = 0; i < parameterTypes.length; i++) {
-                            name +=  parameterTypes[i].getName();
-                            if(i != parameterTypes.length - 1) {
-                                name += ",";
-                            }
-                        }
-                        name += ")";
-                        // TODO: 把服务注册到注册中心
-                        // 如果不存在创建并返回在添加进入
-                        // System.out.println("TODO: 把后面的服务注册到注册中心，应该是等服务全了在注册进去。Spring的初始化完成回调" + name);
-                        boolean add = serviceMap
-                                .computeIfAbsent(group, g -> new HashMap<>())
-                                .computeIfAbsent(version, v -> new HashSet<>())
-                                .add(name);
-                        if(add){
-                            registry.registerAlias(originBeanName, group+"-"+version+'-'+ anInterface.getName());
-                            System.out.println(group+"-"+version+'-'+ anInterface.getName());
-                            // 注册进 注册中心，
-                            System.out.println("TODO: 把服务注册到注册中心");
-                        }
+
+                    boolean add = serviceMap.add(group+"-"+version+'-'+ anInterface.getName());
+                    if(add){
+                        registry.registerAlias(originBeanName, group+"-"+version+'-'+ anInterface.getName());
+                        // 注册进 注册中心，
                     }
                     try {
                         namingService.registerInstance(
-                                anInterface.getName(),
+                                group+"-"+version+'-'+ anInterface.getName(),
                                 IpTools.getWlanIp(),
                                 port
                         );
@@ -191,30 +178,39 @@ public class RpcServerScannerRegistrar implements ImportBeanDefinitionRegistrar,
         this.context = applicationContext;
     }
 
+    private final AtomicBoolean startNettyServer = new AtomicBoolean(false);
     public synchronized void startServer(){
-        new Thread(()->{
-            EventLoopGroup bossGroup = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
-            EventLoopGroup workerGroup = new MultiThreadIoEventLoopGroup(NioIoHandler.newFactory());
-            ServerBootstrap bootstrap = new ServerBootstrap();
-            try{
-                bootstrap.group(bossGroup,workerGroup)
-                        .channel(NioServerSocketChannel.class)
-                        .childOption(ChannelOption.SO_KEEPALIVE,true)
-                        .childHandler(new ChannelInitializer<SocketChannel>() {
-                            @Override
-                            protected void initChannel(SocketChannel socketChannel) throws Exception {
-                                ChannelPipeline pl = socketChannel.pipeline();
-                                pl.addLast(new RpcResponseEncoder());
-                                pl.addLast(new RpcRequestDecoder());
-                                pl.addLast(new RequestHandler());
-                            }
-                        });
-                bootstrap.bind(port).sync();
-            }catch (Exception e){
-                throw new RuntimeException("Unknown Exception -> " + e);
-            }
+        if(startNettyServer.compareAndSet(false, true)){
+            new Thread(()->{
+                try{
+//                    EventLoopGroup bossGroup = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
+//                    EventLoopGroup workerGroup = new MultiThreadIoEventLoopGroup(NioIoHandler.newFactory());
+                    EventLoopGroup bossGroup = NettyAdapterFactory.getAdapter().createEventLoopGroup(1);
+                    EventLoopGroup workerGroup = NettyAdapterFactory.getAdapter().createEventLoopGroup(8);
 
-        }).start();
+                    ServerBootstrap bootstrap = new ServerBootstrap();
+
+                    bootstrap.group(bossGroup,workerGroup)
+                            .channel(NioServerSocketChannel.class)
+                            .childOption(ChannelOption.SO_KEEPALIVE,true)
+                            .childHandler(new ChannelInitializer<SocketChannel>() {
+                                @Override
+                                protected void initChannel(SocketChannel socketChannel) throws Exception {
+                                    ChannelPipeline pl = socketChannel.pipeline();
+                                    pl.addLast(new RpcResponseEncoder());
+                                    pl.addLast(new RpcRequestDecoder());
+                                    pl.addLast(new RequestHandler());
+                                }
+                            });
+                    bootstrap.bind(port).sync();
+                }catch (Exception e){
+                    startNettyServer.set(false);
+                    throw new RuntimeException("Unknown Exception -> " + e);
+                }
+
+            }).start();
+        }
+
     }
 
     @Override
@@ -225,10 +221,24 @@ public class RpcServerScannerRegistrar implements ImportBeanDefinitionRegistrar,
                 8080
         );
         this.nacosAddr = env.getProperty(
-                "nacos.Addr",
+                "nacos.addr",
                 String.class,
                 "127.0.0.1:8848"
         );
 
     }
 }
+
+
+
+//                  for (Method method : methods) {
+//                      name = anInterface.getName();
+//                      Class<?>[] parameterTypes = method.getParameterTypes();
+//                      name = name + "#" + method.getName() + "(";
+//                      for (int i = 0; i < parameterTypes.length; i++) {
+//                          name +=  parameterTypes[i].getName();
+//                          if(i != parameterTypes.length - 1) {
+//                              name += ",";
+//                          }
+//                      }
+//                      name += ");

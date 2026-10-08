@@ -9,10 +9,11 @@ import org.springframework.core.env.Environment;
 
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class NacosServiceAddress {
 
-    private NamingService namingService = null;
+    private volatile NamingService namingService = null;
     // serviceName -> 缓存
     private static ConcurrentHashMap<String, CacheEntry> cache =
             new ConcurrentHashMap<>();
@@ -21,7 +22,7 @@ public final class NacosServiceAddress {
     private static long expireSeconds = 30;
 
     // 用于负载均衡轮询
-    private int rotate = 0;
+    private AtomicInteger rotate = new AtomicInteger(0);
 
     /**
      * 获取服务地址
@@ -30,7 +31,14 @@ public final class NacosServiceAddress {
     public String getAddress(String nacosAddr, String serviceName) {
 
         try {
-            if(namingService == null) namingService = NamingFactory.createNamingService(nacosAddr);
+            if(namingService == null){
+                synchronized(this){
+                    if(namingService == null){
+                        namingService =
+                                NamingFactory.createNamingService(nacosAddr);
+                    }
+                }
+            }
         } catch (NacosException e) {
             throw new RuntimeException(e);
         }
@@ -47,19 +55,20 @@ public final class NacosServiceAddress {
         // 过期 / 不存在，重新查询 Nacos
         try {
 
-                    namingService.selectOneHealthyInstance(serviceName);
+            namingService.selectOneHealthyInstance(serviceName);
             List<Instance> instances =
                     namingService.selectInstances(
                             serviceName,
                             true
                     );
-            Instance instance = instances.get(rotate % instances.size());
-            rotate = (rotate + 1) % instances.size();
-            if (instance == null) {
+            int i = rotate.get();
+            if(instances.isEmpty()){
                 throw new RuntimeException(
                         "没有可用实例：" + serviceName
                 );
             }
+            Instance instance = instances.get(i % instances.size());
+            rotate.set((i + 1) % instances.size());
 
             String address =
                     instance.getIp() + ":" + instance.getPort();

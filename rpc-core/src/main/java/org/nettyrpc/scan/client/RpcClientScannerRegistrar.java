@@ -14,6 +14,7 @@ import org.nettyrpc.netty.client.RpcRequestEncoder;
 import org.nettyrpc.netty.client.RpcResponseDecoder;
 import org.nettyrpc.netty.client.RpcSendRequest;
 import org.nettyrpc.scan.client.utensil.NacosServiceAddress;
+import org.nettyrpc.scan.client.utensil.NettyAdapterFactory;
 import org.springframework.beans.factory.annotation.AnnotatedBeanDefinition;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.support.BeanDefinitionBuilder;
@@ -109,7 +110,7 @@ public class RpcClientScannerRegistrar implements ImportBeanDefinitionRegistrar,
                 String className = beanDefinition.getBeanClassName();
                 registry.registerBeanDefinition(GENERATOR.generateBeanName(beanDefinition, registry), beanDefinition);
 
-                String group = (String) attributes.get("group"), version = (String) attributes.get("version");
+                String groupParent = (String) attributes.get("group"), versionParent = (String) attributes.get("version");
                 int timeout = (int) attributes.get("timeout");
                 Class<?> clazz = null;
                 try {
@@ -122,6 +123,7 @@ public class RpcClientScannerRegistrar implements ImportBeanDefinitionRegistrar,
                 for (Field field : fields) {
                     field.setAccessible(true);
                     if(field.isAnnotationPresent(KettyRpcRef.class)){
+                        String group = groupParent, version = versionParent;
                         KettyRpcRef annotation = field.getAnnotation(KettyRpcRef.class);
                         // 获取group和version
                         if(!annotation.group().isBlank()) group = annotation.group();
@@ -159,7 +161,8 @@ public class RpcClientScannerRegistrar implements ImportBeanDefinitionRegistrar,
 
     public synchronized static Channel startClient(String ip){
         if(channels.containsKey(ip)) return channels.get(ip);
-        EventLoopGroup group = new MultiThreadIoEventLoopGroup(NioIoHandler.newFactory());
+        EventLoopGroup group = NettyAdapterFactory.getAdapter().createEventLoopGroup(8);
+        // EventLoopGroup group = new MultiThreadIoEventLoopGroup(NioIoHandler.newFactory());
         Bootstrap bootstrap = new Bootstrap();
         try{
             bootstrap.group(group)

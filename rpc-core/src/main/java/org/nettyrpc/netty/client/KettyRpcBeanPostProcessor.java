@@ -2,17 +2,11 @@ package org.nettyrpc.netty.client;
 
 import org.nettyrpc.annotation.client.KettyRpcClass;
 import org.nettyrpc.annotation.client.KettyRpcRef;
-import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.BeanFactoryAware;
-import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.beans.factory.config.InstantiationAwareBeanPostProcessor;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
-import org.springframework.context.ApplicationContext;
-import org.springframework.context.ApplicationContextAware;
-import org.springframework.stereotype.Component;
 import org.springframework.util.ClassUtils;
-import org.springframework.util.ReflectionUtils;
 
 import java.lang.reflect.Field;
 
@@ -36,18 +30,19 @@ public class KettyRpcBeanPostProcessor
             return true;
         }
         // 类级别默认配置
-        String group = rpcClass.group();
-        String version = rpcClass.version();
+        String groupParent = rpcClass.group();
+        String versionParent = rpcClass.version();
 
         // 关键：继续让 Spring 做后续属性填充
         for (Field field : fields) {
+
+            String group = groupParent, version = versionParent;
 
             KettyRpcRef ref = field.getAnnotation(KettyRpcRef.class);
             // 没有 @KettyRpcRef 就跳过
             if (ref == null) {
                 continue;
             }
-
             if (!ref.group().isBlank()) {
                 group = ref.group();
             }

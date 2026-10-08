@@ -6,7 +6,7 @@ import com.esotericsoftware.kryo.io.Output;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-
+import java.time.LocalDateTime;
 public class KryoSerializer {
 
     private static final ThreadLocal<Kryo> KRYO_THREAD_LOCAL = ThreadLocal.withInitial(() -> {
@@ -14,6 +14,11 @@ public class KryoSerializer {
 
         // 是否要求注册类。先设为 false，方便你调试
         kryo.setRegistrationRequired(false);
+
+        kryo.register(
+                LocalDateTime.class,
+                new LocalDateTimeSerializer()
+        );
 
         // 可选：提高引用对象处理能力
         kryo.setReferences(true);

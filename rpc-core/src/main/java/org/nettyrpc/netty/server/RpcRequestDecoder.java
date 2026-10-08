@@ -9,10 +9,9 @@ import org.common.utils.RpcRequest;
 import java.util.List;
 
 public class RpcRequestDecoder extends ByteToMessageDecoder {
-
+    private static final int MAX_DATA_LENGTH = 1024 * 1024; // 1MB
     @Override
     protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
-        System.out.println("对方的Ip是" + ctx.channel().remoteAddress());
         // 长度字段都还没到，先不读
         if (in.readableBytes() < 4) {
             return;
@@ -25,7 +24,7 @@ public class RpcRequestDecoder extends ByteToMessageDecoder {
         int dataLength = in.readInt();
 
         // 基本校验
-        if (dataLength <= 0) {
+        if (dataLength <= 0 || dataLength > MAX_DATA_LENGTH) {
             ctx.close();
             throw new RuntimeException("illegal data length: " + dataLength);
         }

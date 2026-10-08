@@ -10,8 +10,12 @@ public class RpcResponseEncoder extends MessageToByteEncoder<RpcResponse> {
 
     @Override
     protected void encode(ChannelHandlerContext ctx, RpcResponse msg, ByteBuf out) throws Exception {
-        byte[] body = KryoSerializer.serialize(msg);
-        out.writeInt(body.length);
-        out.writeBytes(body);
+        try {
+            byte[] body = KryoSerializer.serialize(msg);
+            out.writeInt(body.length);
+            out.writeBytes(body);
+        } catch (Throwable e) {
+            e.printStackTrace();
+        }
     }
 }

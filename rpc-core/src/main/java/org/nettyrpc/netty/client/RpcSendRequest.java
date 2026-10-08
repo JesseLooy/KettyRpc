@@ -6,13 +6,14 @@ import org.common.utils.RpcRequest;
 import org.common.utils.RpcResponse;
 
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class RpcSendRequest extends SimpleChannelInboundHandler<RpcResponse> {
 
     private static ChannelHandlerContext ctx;
 
-    public static final Map<String, RpcResponse> responseMap = new ConcurrentHashMap<>();
+    public static final Map<String, CompletableFuture<RpcResponse>> responseMap = new ConcurrentHashMap<>();
 
     @Override
     public void channelActive(ChannelHandlerContext ctx) throws Exception {
@@ -20,10 +21,12 @@ public class RpcSendRequest extends SimpleChannelInboundHandler<RpcResponse> {
         super.channelActive(ctx);
     }
     @Override
-    protected void channelRead0(ChannelHandlerContext ctx, RpcResponse rpcResponse) throws Exception {
-        responseMap.put(rpcResponse.getRequestId(), rpcResponse);
-        synchronized (RpcSendRequest.class) {
-            RpcSendRequest.class.notifyAll();
+    protected void channelRead0(ChannelHandlerContext ctx, RpcResponse rpcResponse) {
+        CompletableFuture<RpcResponse> future =
+                RpcSendRequest.responseMap.remove(rpcResponse.getRequestId());
+
+        if (future != null) {
+            future.complete(rpcResponse);
         }
     }
 

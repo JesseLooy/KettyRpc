@@ -14,18 +14,21 @@ import org.springframework.core.env.Environment;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 public class RpcFactoryBean implements FactoryBean, EnvironmentAware {
     private Class interfaceClass;
-    private RpcRequest rpcRequest;
-    private long deadline;
+    private RpcRequest oldRpcRequest;
+    private long timeout;
     private NacosServiceAddress nacosServiceAddress;
     private Environment environment;
-    public RpcFactoryBean(NacosServiceAddress nacosServiceAddress, RpcRequest rpcRequest, Class interfaceClass,long deadline) {
+    public RpcFactoryBean(NacosServiceAddress nacosServiceAddress, RpcRequest rpcRequest, Class interfaceClass,long timeout) {
         this.nacosServiceAddress = nacosServiceAddress;
-        this.rpcRequest = rpcRequest;
+        this.oldRpcRequest = rpcRequest;
         this.interfaceClass = interfaceClass;
-        this.deadline = deadline;
+        this.timeout = timeout;
     }
 
     @Override
@@ -39,6 +42,8 @@ public class RpcFactoryBean implements FactoryBean, EnvironmentAware {
 
                         // System.out.println("Netty 发送请求代理，并且等待结果的返回");
 
+                        RpcRequest rpcRequest = new RpcRequest("","",null,null,oldRpcRequest.getGroup(), oldRpcRequest.getVersion());
+
 
                         Channel channel = RpcClientScannerRegistrar.startClient(nacosServiceAddress.getAddress(
                                 environment.getProperty(
@@ -46,37 +51,30 @@ public class RpcFactoryBean implements FactoryBean, EnvironmentAware {
                                         String.class,
                                         "127.0.0.1:8848"
                                 ),
+                                rpcRequest.getGroup() + '-' + rpcRequest.getVersion() + '-' +
                                 interfaceClass.getName()));
                         rpcRequest.setRequestId(String.valueOf(Constant.requestID.getAndIncrement()));
                         rpcRequest.setArgs(args);
                         rpcRequest.setMethodName(method.getName());
                         rpcRequest.setServiceName(interfaceClass.getName());
+                        rpcRequest.setParameterTypes(method.getParameterTypes());
+
+                        CompletableFuture<RpcResponse> future = new CompletableFuture<>();
+                        RpcSendRequest.responseMap.put(rpcRequest.getRequestId(), future);
+                        // 一定要先 put，再发送
                         channel.writeAndFlush(rpcRequest);
-                        RpcResponse response = null;
-
-                        long endTime = System.currentTimeMillis() + deadline;
-
-                        while(response == null){
-
-                            synchronized (RpcSendRequest.class) {
-                                response = RpcSendRequest.responseMap.get(
-                                        rpcRequest.getRequestId()
-                                );
-                                if (response != null) {
-                                    break;
-                                }
-                                long remaining = endTime - System.currentTimeMillis();
-                                if (remaining <= 0) {
-                                    break;
-                                }
-                                RpcSendRequest.class.wait(remaining);
-                            }
-
-
-                            // rpcRequest.getRequestId()
+                        try {
+                            RpcResponse response =
+                                    future.get(timeout, TimeUnit.MILLISECONDS);
+                            return response.getData();
+                        } catch (TimeoutException e) {
+                            throw new RuntimeException(
+                                    "RPC request timeout, requestId=" + rpcRequest.getRequestId(),
+                                    e
+                            );
+                        } finally {
+                            RpcSendRequest.responseMap.remove(rpcRequest.getRequestId(), future);
                         }
-                        if(response == null){ return null;}
-                        return response.getData();
                     }
                 }
         );

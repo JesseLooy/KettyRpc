@@ -11,22 +11,23 @@ public class RegistryService implements SmartInitializingSingleton, ApplicationC
     private ApplicationContext context;
     @Override
     public void afterSingletonsInstantiated() {
-        serviceMap.forEach((s, map) -> {
-            map.forEach((k, v) -> {
-                v.forEach( method ->{
-                    if(service.get(s + '-' + k + '-' + method) == null){
-                        Class clazz = null;
-                        try {
-                            clazz = Class.forName(method.split("#")[0]);
-                        } catch (ClassNotFoundException e) {
-                            throw new RuntimeException(e);
-                        }
-                        System.out.println(s + '-' + k + '-' + clazz.getName());
-                        service.put(s + '-' + k + '-' + method, context.getBean(s + '-' + k + '-' + clazz.getName()));
-                    }
-                });
-            });
+        serviceMap.forEach(s->{
+            if(service.get(s) == null){
+                service.put(s, context.getBean(s));
+            }
         });
+//        serviceMap.forEach((s, map) -> {
+//            if(service.get(s + '-' + k + '-' + method) == null){
+//                Class clazz = null;
+//                try {
+//                    clazz = Class.forName(method.split("#")[0]);
+//                } catch (ClassNotFoundException e) {
+//                    throw new RuntimeException(e);
+//                }
+//                System.out.println(s + '-' + k + '-' + clazz.getName());
+//
+//            }
+//        });
     }
 
     @Override
