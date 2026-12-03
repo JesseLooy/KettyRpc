@@ -5,6 +5,7 @@ import org.common.constant.Constant;
 import org.jspecify.annotations.Nullable;
 import org.common.utils.RpcRequest;
 import org.common.utils.RpcResponse;
+import org.nettyrpc.netty.client.RemoteRpcException;
 import org.nettyrpc.netty.client.RpcSendRequest;
 import org.nettyrpc.scan.client.utensil.NacosServiceAddress;
 import org.springframework.beans.factory.FactoryBean;
@@ -66,6 +67,9 @@ public class RpcFactoryBean implements FactoryBean, EnvironmentAware {
                         try {
                             RpcResponse response =
                                     future.get(timeout, TimeUnit.MILLISECONDS);
+                            if (!response.isSuccess()) {
+                                throw new RemoteRpcException(rpcRequest.getRequestId(), response.getErrorMessage());
+                            }
                             return response.getData();
                         } catch (TimeoutException e) {
                             throw new RuntimeException(
