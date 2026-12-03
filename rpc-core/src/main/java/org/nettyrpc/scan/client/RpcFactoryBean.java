@@ -6,30 +6,32 @@ import org.jspecify.annotations.Nullable;
 import org.common.utils.RpcRequest;
 import org.common.utils.RpcResponse;
 import org.nettyrpc.netty.client.RemoteRpcException;
+import org.nettyrpc.netty.client.RpcClientTransport;
 import org.nettyrpc.netty.client.RpcSendRequest;
 import org.nettyrpc.scan.client.utensil.NacosServiceAddress;
 import org.springframework.beans.factory.FactoryBean;
-import org.springframework.context.EnvironmentAware;
-import org.springframework.core.env.Environment;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-public class RpcFactoryBean implements FactoryBean, EnvironmentAware {
+public class RpcFactoryBean implements FactoryBean {
     private Class interfaceClass;
     private RpcRequest oldRpcRequest;
     private long timeout;
     private NacosServiceAddress nacosServiceAddress;
-    private Environment environment;
-    public RpcFactoryBean(NacosServiceAddress nacosServiceAddress, RpcRequest rpcRequest, Class interfaceClass,long timeout) {
+    private final RpcClientTransport transport;
+    public RpcFactoryBean(NacosServiceAddress nacosServiceAddress, RpcRequest rpcRequest, Class interfaceClass,
+                          long timeout, RpcClientTransport transport) {
         this.nacosServiceAddress = nacosServiceAddress;
         this.oldRpcRequest = rpcRequest;
         this.interfaceClass = interfaceClass;
         this.timeout = timeout;
+        this.transport = transport;
     }
 
     @Override
@@ -46,14 +48,9 @@ public class RpcFactoryBean implements FactoryBean, EnvironmentAware {
                         RpcRequest rpcRequest = new RpcRequest("","",null,null,oldRpcRequest.getGroup(), oldRpcRequest.getVersion());
 
 
-                        Channel channel = RpcClientScannerRegistrar.startClient(nacosServiceAddress.getAddress(
-                                environment.getProperty(
-                                        "nacos.addr",
-                                        String.class,
-                                        "127.0.0.1:8848"
-                                ),
-                                rpcRequest.getGroup() + '-' + rpcRequest.getVersion() + '-' +
-                                interfaceClass.getName()));
+                        String serviceName = rpcRequest.getGroup() + '-' + rpcRequest.getVersion() + '-'
+                                + interfaceClass.getName();
+                        Channel channel = transport.getChannel(nacosServiceAddress.getAddress(serviceName));
                         rpcRequest.setRequestId(String.valueOf(Constant.requestID.getAndIncrement()));
                         rpcRequest.setArgs(args);
                         rpcRequest.setMethodName(method.getName());
@@ -63,14 +60,24 @@ public class RpcFactoryBean implements FactoryBean, EnvironmentAware {
                         CompletableFuture<RpcResponse> future = new CompletableFuture<>();
                         RpcSendRequest.responseMap.put(rpcRequest.getRequestId(), future);
                         // 一定要先 put，再发送
-                        channel.writeAndFlush(rpcRequest);
                         try {
+                            channel.writeAndFlush(rpcRequest).addListener(write -> {
+                                // 发送失败直接写异常就行，不用超时等待了
+                                if (!write.isSuccess()) {
+                                    future.completeExceptionally(write.cause());
+                                }
+                            });
                             RpcResponse response =
                                     future.get(timeout, TimeUnit.MILLISECONDS);
                             if (!response.isSuccess()) {
                                 throw new RemoteRpcException(rpcRequest.getRequestId(), response.getErrorMessage());
                             }
                             return response.getData();
+                        } catch (ExecutionException e) {
+                            throw new IllegalStateException(
+                                    "RPC request could not be sent, requestId=" + rpcRequest.getRequestId(),
+                                    e.getCause()
+                            );
                         } catch (TimeoutException e) {
                             throw new RuntimeException(
                                     "RPC request timeout, requestId=" + rpcRequest.getRequestId(),
@@ -89,8 +96,4 @@ public class RpcFactoryBean implements FactoryBean, EnvironmentAware {
         return interfaceClass;
     }
 
-    @Override
-    public void setEnvironment(Environment environment) {
-        this.environment = environment;
-    }
 }

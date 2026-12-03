@@ -3,111 +3,124 @@ package org.nettyrpc.scan.client.utensil;
 import com.alibaba.nacos.api.exception.NacosException;
 import com.alibaba.nacos.api.naming.NamingFactory;
 import com.alibaba.nacos.api.naming.NamingService;
+import com.alibaba.nacos.api.naming.listener.EventListener;
+import com.alibaba.nacos.api.naming.listener.NamingEvent;
 import com.alibaba.nacos.api.naming.pojo.Instance;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.DisposableBean;
 import org.springframework.context.EnvironmentAware;
 import org.springframework.core.env.Environment;
 
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
-public final class NacosServiceAddress {
+public final class NacosServiceAddress implements EnvironmentAware, DisposableBean {
+    private static final Logger LOG = LoggerFactory.getLogger(NacosServiceAddress.class);
 
-    private volatile NamingService namingService = null;
-    // serviceName -> 缓存
-    private static ConcurrentHashMap<String, CacheEntry> cache =
-            new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, ServiceInstances> services = new ConcurrentHashMap<>();
+    private String nacosAddr = "127.0.0.1:8848";
+    private NamingService namingService;
+    private volatile boolean closed;
 
-    // 默认缓存 30 秒，可以动态修改
-    private static long expireSeconds = 30;
+    public NacosServiceAddress() {
+    }
 
-    // 用于负载均衡轮询
-    private AtomicInteger rotate = new AtomicInteger(0);
+    NacosServiceAddress(NamingService namingService) {
+        this.namingService = namingService;
+    }
 
-    /**
-     * 获取服务地址
-     * 返回格式：10.0.0.1:8090
-     */
-    public String getAddress(String nacosAddr, String serviceName) {
+    @Override
+    public void setEnvironment(Environment environment) {
+        nacosAddr = environment.getProperty("nacos.addr", nacosAddr);
+    }
 
-        try {
-            if(namingService == null){
-                synchronized(this){
-                    if(namingService == null){
-                        namingService =
-                                NamingFactory.createNamingService(nacosAddr);
-                    }
-                }
-            }
-        } catch (NacosException e) {
-            throw new RuntimeException(e);
+    public String getAddress(String serviceName) {
+        if (closed) {
+            throw new IllegalStateException("RPC service discovery is closed");
+        }
+        ServiceInstances service = services.get(serviceName);
+        if (service == null) {
+            service = subscribe(serviceName);
+        }
+        List<String> addresses = service.addresses.get();
+        if (addresses.isEmpty()) {
+            throw new IllegalStateException("No healthy RPC instance for " + serviceName);
+        }
+        return addresses.get(Math.floorMod(service.next.getAndIncrement(), addresses.size()));
+    }
+
+    private synchronized ServiceInstances subscribe(String serviceName) {
+        if (closed) {
+            throw new IllegalStateException("RPC service discovery is closed");
+        }
+        ServiceInstances existing = services.get(serviceName);
+        if (existing != null) {
+            return existing;
         }
 
-        long now = System.currentTimeMillis();
-
-        CacheEntry entry = cache.get(serviceName);
-
-        // 没过期，直接返回
-        if (entry != null && entry.expireTime > now) {
-            return entry.address;
-        }
-
-        // 过期 / 不存在，重新查询 Nacos
+        var service = new ServiceInstances();
         try {
-
-            namingService.selectOneHealthyInstance(serviceName);
-            List<Instance> instances =
-                    namingService.selectInstances(
-                            serviceName,
-                            true
-                    );
-            int i = rotate.get();
-            if(instances.isEmpty()){
-                throw new RuntimeException(
-                        "没有可用实例：" + serviceName
-                );
+            if (namingService == null) {
+                namingService = NamingFactory.createNamingService(nacosAddr);
             }
-            Instance instance = instances.get(i % instances.size());
-            rotate.set((i + 1) % instances.size());
-
-            String address =
-                    instance.getIp() + ":" + instance.getPort();
-
-            CacheEntry newEntry = new CacheEntry();
-            newEntry.address = address;
-            newEntry.expireTime =
-                    now + expireSeconds * 1000L;
-
-            cache.put(serviceName, newEntry);
-
-            return address;
-
-        } catch (NacosException e) {
-            throw new RuntimeException(
-                    "获取服务地址失败：" + serviceName,
-                    e
-            );
+            namingService.subscribe(serviceName, service.listener);
+            // A notification arriving during the initial lookup takes precedence over the initial snapshot.
+            service.addresses.compareAndSet(null, healthyAddresses(namingService.selectInstances(serviceName, true)));
+            services.put(serviceName, service);
+            return service;
+        } catch (NacosException | RuntimeException e) {
+            if (namingService != null) {
+                unsubscribe(serviceName, service);
+            }
+            throw new IllegalStateException("Could not discover RPC service " + serviceName, e);
         }
     }
 
-    /**
-     * 修改缓存时间，单位：秒
-     */
-    public void setExpireSeconds(long expireSeconds) {
-        if (expireSeconds <= 0) {
-            throw new IllegalArgumentException(
-                    "expireSeconds 必须大于 0"
-            );
-        }
-
-        this.expireSeconds = expireSeconds;
+    private static List<String> healthyAddresses(List<Instance> instances) {
+        return instances.stream()
+                .filter(instance -> instance.isHealthy() && instance.isEnabled() && instance.getWeight() > 0)
+                .map(instance -> instance.getIp() + ":" + instance.getPort())
+                .distinct()
+                .sorted()
+                .toList();
     }
 
+    @Override
+    public synchronized void destroy() {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        if (namingService != null) {
+            services.forEach(this::unsubscribe);
+            services.clear();
+            try {
+                namingService.shutDown();
+            } catch (NacosException | RuntimeException e) {
+                LOG.warn("Could not shut down RPC service discovery", e);
+            }
+        }
+    }
 
-    private static class CacheEntry {
+    private void unsubscribe(String serviceName, ServiceInstances service) {
+        try {
+            namingService.unsubscribe(serviceName, service.listener);
+        } catch (NacosException | RuntimeException e) {
+            LOG.warn("Could not unsubscribe from RPC service {}", serviceName, e);
+        }
+    }
 
-        private String address;
-
-        private long expireTime;
+    private static final class ServiceInstances {
+        private final AtomicReference<List<String>> addresses = new AtomicReference<>();
+        private final AtomicLong next = new AtomicLong();
+        private final EventListener listener = event -> {
+            if (event instanceof NamingEvent namingEvent) {
+                addresses.set(healthyAddresses(namingEvent.getInstances()));
+            }
+        };
     }
 }

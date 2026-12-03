@@ -1,67 +1,103 @@
 package org.nettyrpc.netty.server;
 
+import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
+import io.netty.handler.codec.EncoderException;
 import org.common.utils.RpcRequest;
 import org.common.utils.RpcResponse;
-import org.nettyrpc.scan.server.RpcServerScannerRegistrar;
 
 import java.lang.reflect.Method;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.Phaser;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
+@ChannelHandler.Sharable
 public class RequestHandler extends SimpleChannelInboundHandler<RpcRequest> {
+    private final Map<String, Object> services;
+    private final ExecutorService businessPool = new ThreadPoolExecutor(
+            8, 16, 60, TimeUnit.SECONDS, new LinkedBlockingQueue<>(1000));
+    private final Phaser inFlight = new Phaser(1);
+    private boolean accepting = true;
 
-    private static final ExecutorService BUSINESS_POOL =
-            new ThreadPoolExecutor(
-                    8,
-                    16,
-                    60,
-                    TimeUnit.SECONDS,
-                    new LinkedBlockingQueue<>(1000)
-            );
+    public RequestHandler(Map<String, Object> services) {
+        this.services = Map.copyOf(services);
+    }
 
     @Override
-    protected void channelRead0(ChannelHandlerContext ctx, RpcRequest rpcRequest) throws Exception {
+    protected void channelRead0(ChannelHandlerContext ctx, RpcRequest request) {
+        String rejection = submit(ctx, request);
+        if (rejection != null) {
+            ctx.writeAndFlush(RpcResponse.fail(request.getRequestId(), rejection));
+        }
+    }
 
-        BUSINESS_POOL.execute(()->{
-            try{    
-                RpcResponse resp = new RpcResponse();
-                resp.setRequestId(rpcRequest.getRequestId());
-                Set<String> serviceMap = RpcServerScannerRegistrar.serviceMap;
-                Map<String, Object> service = RpcServerScannerRegistrar.service;
+    private synchronized String submit(ChannelHandlerContext ctx, RpcRequest request) {
+        if (!accepting) {
+            return "RPC server is shutting down";
+        }
+        inFlight.register();
+        try {
+            businessPool.execute(() -> respond(ctx, invoke(request), true));
+            return null;
+        } catch (RejectedExecutionException e) {
+            inFlight.arriveAndDeregister();
+            return "RPC server is busy";
+        }
+    }
 
-                String beanName = rpcRequest.getGroup() + '-' + rpcRequest.getVersion() + '-' + rpcRequest.getServiceName();
-                if(serviceMap.contains(beanName)){
+    private RpcResponse invoke(RpcRequest request) {
+        String serviceName = request.getGroup() + '-' + request.getVersion() + '-' + request.getServiceName();
+        Object bean = services.get(serviceName);
+        if (bean == null) {
+            return RpcResponse.fail(request.getRequestId(), "Method Not Found");
+        }
+        try {
+            Method method = bean.getClass().getMethod(request.getMethodName(), request.getParameterTypes());
+            return RpcResponse.success(request.getRequestId(), method.invoke(bean, request.getArgs()));
+        } catch (Exception e) {
+            return RpcResponse.fail(request.getRequestId(), e.getMessage());
+        }
+    }
 
-                    Object bean = service.get(beanName);
-                    if(bean != null) {
-                        Class<?> clazz = bean.getClass();
-                        Method method = clazz.getMethod(
-                                rpcRequest.getMethodName(),
-                                rpcRequest.getParameterTypes()
-                        );
-                        // 动态执行这个方法，动态代理里面会发送请求返回对应的数据的
-                        // 因为把Bean都给存到service 里面去了，所以直接从service里面取用即可
-                        Object result = method.invoke(bean, rpcRequest.getArgs());
-                        ctx.writeAndFlush(RpcResponse.success(rpcRequest.getRequestId(), result));
-                        return;
-                    }
+    private void respond(ChannelHandlerContext ctx, RpcResponse response, boolean allowFallback) {
+        try {
+            ctx.writeAndFlush(response).addListener(write -> {
+                if (allowFallback && write.cause() instanceof EncoderException) {
+                    respond(ctx, RpcResponse.fail(response.getRequestId(), "RPC response could not be encoded"), false);
+                } else {
+                    inFlight.arriveAndDeregister();
                 }
-                ctx.writeAndFlush(RpcResponse.fail(rpcRequest.getRequestId(), "Method Not Found"));
-            }catch (Exception e){
-                ctx.writeAndFlush(
-                        RpcResponse.fail(
-                                rpcRequest.getRequestId(),
-                                e.getMessage()
-                        )
-                );
-            }
-        });
+            });
+        } catch (RuntimeException e) {
+            inFlight.arriveAndDeregister();
+            ctx.fireExceptionCaught(e);
+        }
+    }
 
+    public boolean stopAndDrain(long timeoutMillis) {
+        int phase;
+        synchronized (this) {
+            accepting = false;
+            businessPool.shutdown();
+            phase = inFlight.arriveAndDeregister();
+        }
+
+        try {
+            // Keep child channels open until accepted requests have written their responses.
+            inFlight.awaitAdvanceInterruptibly(phase, timeoutMillis, TimeUnit.MILLISECONDS);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (TimeoutException e) {
+            // The shutdown deadline bounds how long existing requests may keep the server open.
+        }
+        businessPool.shutdownNow();
+        return false;
     }
 }
