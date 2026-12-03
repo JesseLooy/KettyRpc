@@ -112,7 +112,7 @@ public class RpcClientScannerRegistrar implements ImportBeanDefinitionRegistrar,
                 registry.registerBeanDefinition(GENERATOR.generateBeanName(beanDefinition, registry), beanDefinition);
 
                 String groupParent = (String) attributes.get("group"), versionParent = (String) attributes.get("version");
-                int timeout = (int) attributes.get("timeout");
+
                 Class<?> clazz = null;
                 try {
                     clazz = Class.forName(className);
@@ -129,6 +129,8 @@ public class RpcClientScannerRegistrar implements ImportBeanDefinitionRegistrar,
                         // 获取group和version
                         if(!annotation.group().isBlank()) group = annotation.group();
                         if(!annotation.version().isBlank())  version = annotation.version();
+
+                        int timeout = (int) attributes.get("timeout");
                         if(annotation.timeout() != 0) timeout = annotation.timeout();
                         if(timeout == 0) timeout = 3000;
                         // 必须是接口类型的，并且没有被添加进入过的 直接通过代理 注册到Spring 容器里面
